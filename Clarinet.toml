@@ -1,0 +1,8 @@
+[project]
+name = "recurring-payment-contract"
+description = "Recurring Payment Contract - Subscription services with automated monthly/yearly billing on-chain"
+
+[contracts.recurring-payment]
+path = "contracts/recurring-payment.clar"
+clarity_version = 3
+epoch = "latest"

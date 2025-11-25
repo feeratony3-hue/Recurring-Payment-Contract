@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Recurring Payment Contract UI</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      body {
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #050816;
+        color: #e5e7eb;
+        margin: 0;
+        padding: 2rem;
+      }
+      .app {
+        max-width: 960px;
+        margin: 0 auto;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 1.5rem;
+      }
+      .card {
+        background: #111827;
+        border-radius: 1rem;
+        padding: 1.25rem 1.5rem;
+        box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
+      }
+      h1 {
+        margin-bottom: 0.75rem;
+      }
+      h2 {
+        margin-top: 0;
+        font-size: 1.1rem;
+      }
+      label {
+        display: block;
+        font-size: 0.85rem;
+        margin-bottom: 0.25rem;
+        color: #9ca3af;
+      }
+      input, select {
+        width: 100%;
+        padding: 0.5rem 0.75rem;
+        border-radius: 0.5rem;
+        border: 1px solid #374151;
+        background: #020617;
+        color: #e5e7eb;
+        margin-bottom: 0.75rem;
+      }
+      button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.25rem;
+        background: linear-gradient(to right, #06b6d4, #6366f1);
+        border: none;
+        color: white;
+        padding: 0.5rem 0.9rem;
+        border-radius: 999px;
+        font-size: 0.9rem;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        border: 1px solid #4b5563;
+      }
+      .row {
+        display: flex;
+        gap: 0.75rem;
+        flex-wrap: wrap;
+      }
+      .status {
+        margin-top: 1rem;
+        font-size: 0.85rem;
+        color: #9ca3af;
+        min-height: 1.2rem;
+      }
+      small {
+        font-size: 0.75rem;
+        color: #6b7280;
+      }
+    </style>
+    <!-- Stacks Connect UMD bundle -->
+    <script src="https://unpkg.com/@stacks/connect@latest/dist/connect.umd.js"></script>
+    <script src="https://unpkg.com/@stacks/transactions@latest/dist/transactions.umd.js"></script>
+    <script src="https://unpkg.com/@stacks/network@latest/dist/network.umd.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>Recurring Payment Contract</h1>
+      <p>
+        Fund a vault, create monthly/yearly subscriptions, and let a keeper trigger
+        on-chain billing against your balance.
+      </p>
+    </header>
+
+    <main class="app">
+      <section class="card">
+        <h2>1. Connect wallet</h2>
+        <p><small>Use a Stacks-compatible wallet (e.g. Leather) to sign transactions.</small></p>
+        <button id="connect-btn">Connect Stacks Wallet</button>
+        <div class="status" id="whoami"></div>
+      </section>
+
+      <section class="card">
+        <h2>2. Deposit subscription liquidity</h2>
+        <label for="deposit-amount">Amount to deposit (STX)</label>
+        <input id="deposit-amount" type="number" step="0.000001" placeholder="100" />
+        <button id="deposit-btn">Deposit to vault</button>
+        <div class="status" id="deposit-status"></div>
+      </section>
+
+      <section class="card">
+        <h2>3. Configure subscription</h2>
+        <label for="recipient">Recipient (merchant principal)</label>
+        <input id="recipient" type="text" placeholder="STX address of creator / dApp" />
+
+        <label for="sub-amount">Charge per period (STX)</label>
+        <input id="sub-amount" type="number" step="0.000001" placeholder="10" />
+
+        <label for="period">Billing period</label>
+        <select id="period">
+          <option value="1">Monthly (u1)</option>
+          <option value="2">Yearly (u2)</option>
+        </select>
+
+        <div class="row">
+          <button id="create-sub-btn">Create / Update subscription</button>
+          <button class="secondary" id="cancel-sub-btn">Cancel subscription</button>
+        </div>
+        <div class="status" id="subscription-status"></div>
+      </section>
+
+      <section class="card">
+        <h2>4. Keeper: process due payments</h2>
+        <p><small>
+          Any keeper bot or user can trigger billing for a subscriber once the
+          next period is due. In production you would automate this with a cron
+          or off-chain service.
+        </small></p>
+        <label for="keeper-subscriber">Subscriber principal to charge</label>
+        <input id="keeper-subscriber" type="text" placeholder="Subscriber STX address" />
+        <button id="process-btn">Process next charge</button>
+        <div class="status" id="process-status"></div>
+      </section>
+    </main>
+
+    <script>
+      const { StacksProvider, showConnect, openContractCall } = window.Stacks?.connect || {};
+      const { AnchorMode, standardPrincipalCV, uintCV } = window.Stacks?.transactions || {};
+      const { StacksTestnet } = window.Stacks?.network || {};
+
+      // TODO: set your deployed contract coordinates here
+      const CONTRACT_ADDRESS = "STXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"; // replace with deployer address
+      const CONTRACT_NAME = "recurring-payment";
+
+      const network = new StacksTestnet();
+      const appDetails = {
+        name: "Recurring Payment Contract",
+        icon: window.location.origin + "/favicon.ico",
+      };
+
+      let currentUserAddress = null;
+
+      function setStatus(id, msg) {
+        const el = document.getElementById(id);
+        if (el) el.textContent = msg;
+      }
+
+      document.getElementById("connect-btn")?.addEventListener("click", () => {
+        if (!showConnect) {
+          alert("Stacks Connect not loaded");
+          return;
+        }
+        showConnect({
+          appDetails,
+          onFinish: ({ profile, addresses }) => {
+            // For simplicity use testnet STX address
+            currentUserAddress = addresses?.testnet;
+            setStatus("whoami", `Connected as ${currentUserAddress}`);
+          },
+        });
+      });
+
+      async function callContract(functionName, functionArgs, amountMicroStx, statusId) {
+        if (!openContractCall) {
+          alert("Stacks Connect not loaded");
+          return;
+        }
+        try {
+          setStatus(statusId, "Opening wallet...");
+          await openContractCall({
+            network,
+            anchorMode: AnchorMode.Any,
+            contractAddress: CONTRACT_ADDRESS,
+            contractName: CONTRACT_NAME,
+            functionName,
+            functionArgs,
+            postConditionMode: 1,
+            stxAddress: currentUserAddress,
+            onFinish: (data) => {
+              setStatus(statusId, `Tx submitted: ${data.txId}`);
+            },
+            onCancel: () => setStatus(statusId, "Transaction cancelled"),
+          });
+        } catch (e) {
+          console.error(e);
+          setStatus(statusId, "Error: " + e.message);
+        }
+      }
+
+      document.getElementById("deposit-btn")?.addEventListener("click", () => {
+        const amountStx = parseFloat(
+          (document.getElementById("deposit-amount") || {}).value || "0"
+        );
+        if (!amountStx || amountStx <= 0) {
+          setStatus("deposit-status", "Enter a positive amount");
+          return;
+        }
+        const micro = BigInt(Math.floor(amountStx * 1_000_000));
+        callContract("deposit-funds", [uintCV(micro)], micro, "deposit-status");
+      });
+
+      document.getElementById("create-sub-btn")?.addEventListener("click", () => {
+        const recipient = (document.getElementById("recipient") || {}).value.trim();
+        const amountStx = parseFloat(
+          (document.getElementById("sub-amount") || {}).value || "0"
+        );
+        const period = parseInt((document.getElementById("period") || {}).value, 10);
+
+        if (!recipient) {
+          setStatus("subscription-status", "Enter a recipient principal");
+          return;
+        }
+        if (!amountStx || amountStx <= 0) {
+          setStatus("subscription-status", "Enter a positive subscription amount");
+          return;
+        }
+
+        const micro = BigInt(Math.floor(amountStx * 1_000_000));
+        const args = [
+          uintCV(micro),
+          uintCV(BigInt(period)),
+          standardPrincipalCV(recipient),
+        ];
+
+        callContract("create-subscription", args, 0n, "subscription-status");
+      });
+
+      document.getElementById("cancel-sub-btn")?.addEventListener("click", () => {
+        callContract("cancel-subscription", [], 0n, "subscription-status");
+      });
+
+      document.getElementById("process-btn")?.addEventListener("click", () => {
+        const subscriber = (document.getElementById("keeper-subscriber") || {}).value.trim();
+        if (!subscriber) {
+          setStatus("process-status", "Enter a subscriber principal");
+          return;
+        }
+        const args = [standardPrincipalCV(subscriber)];
+        callContract("process-subscription", args, 0n, "process-status");
+      });
+    </script>
+  </body>
+</html>
